@@ -669,6 +669,124 @@ def spawn_review(pr_num: int):
             "reviewer": env["REVIEWER"], "model": env["CODEX_MODEL"]}
 
 
+def _git_bytes(args):
+    return subprocess.run(
+        ["git", "-C", str(REPO_ROOT), *args],
+        capture_output=True,
+        timeout=30,
+    )
+
+
+def _git_text(args, check=False):
+    result = _git_bytes(args)
+    if check and result.returncode != 0:
+        message = (result.stderr or result.stdout).decode(errors="replace").strip()
+        raise RuntimeError(message or f"git {' '.join(args)} failed")
+    return result
+
+
+def _git_blob(spec):
+    result = _git_bytes(["show", spec])
+    return result.stdout if result.returncode == 0 else None
+
+
+def _classify_conflict(ours, theirs, base=None):
+    """Choose a side only when a conflict is provably mechanical.
+
+    Equal content modulo whitespace is safe to collapse. A three-way conflict
+    is also mechanical when one side is byte-for-byte identical to the merge
+    base, because only the other side changed that file. Any other conflict is
+    deliberately left for a human.
+    """
+    if ours is None or theirs is None:
+        return None
+    if ours == theirs or re.sub(rb"\s+", b"", ours) == re.sub(rb"\s+", b"", theirs):
+        return "ours"
+    if base is not None and ours == base:
+        return "theirs"
+    if base is not None and theirs == base:
+        return "ours"
+    return None
+
+
+def _conflict_line(path):
+    try:
+        for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+            if line.startswith("<<<<<<<"):
+                return number
+    except OSError:
+        pass
+    return 1
+
+
+def _resolve_mechanical_conflicts(base):
+    raw = _git_text(["diff", "--name-only", "--diff-filter=U"])
+    paths = [Path(line) for line in raw.stdout.decode(errors="replace").splitlines() if line.strip()]
+    resolved = []
+    blocked = []
+    for relative in paths:
+        ours = _git_blob(f":2:{relative.as_posix()}")
+        theirs = _git_blob(f":3:{relative.as_posix()}")
+        common = _git_blob(f"{base}:{relative.as_posix()}") if base else None
+        choice = _classify_conflict(ours, theirs, common)
+        if not choice:
+            blocked.append({"file": relative.as_posix(), "line": _conflict_line(REPO_ROOT / relative)})
+            continue
+        selected = ours if choice == "ours" else theirs
+        (REPO_ROOT / relative).write_bytes(selected)
+        _git_text(["add", "--", relative.as_posix()], check=True)
+        resolved.append(relative.as_posix())
+    return resolved, blocked
+
+
+def rebase_pr(pr_num: int):
+    """Rebase a PR branch onto origin/main and retry only safe conflicts.
+
+    The caller must already be in the repository checkout. Non-mechanical
+    conflicts are reported with file and line and are intentionally not
+    guessed at. A successful rebase uses force-with-lease so a changed remote
+    branch cannot be overwritten silently.
+    """
+    if not (1 <= pr_num <= 9999):
+        return {"error": "bad pr number"}
+    dirty = _git_text(["status", "--porcelain"]).stdout.decode(errors="replace").strip()
+    if dirty:
+        return {"error": "working tree is dirty; commit or stash before rebasing"}
+    try:
+        meta = fetch_pr_meta(pr_num)
+        branch = meta.get("headRefName") or ""
+        if not branch:
+            return {"error": f"PR #{pr_num} has no single head branch"}
+        run_gh(["pr", "checkout", str(pr_num)], timeout=30, retries=1)
+        _git_text(["fetch", "origin", "main"], check=True)
+        base_result = _git_text(["merge-base", "HEAD", "origin/main"], check=True)
+        base = base_result.stdout.decode(errors="replace").strip()
+        rebase = _git_text(["rebase", "origin/main"])
+        resolved = []
+        while rebase.returncode != 0:
+            mechanical, blocked = _resolve_mechanical_conflicts(base)
+            resolved.extend(mechanical)
+            if blocked:
+                first = blocked[0]
+                return {
+                    "error": f"non-mechanical conflict at {first['file']}:{first['line']} — manually resolve before retrying.",
+                    "conflicts": blocked,
+                    "resolved": resolved,
+                }
+            if not mechanical:
+                return {"error": "rebase stopped without a conflict file; inspect the rebase state"}
+            rebase = _git_text(["-c", "core.editor=true", "rebase", "--continue"])
+        remote_result = _git_text(["config", "--get", f"branch.{branch}.remote"])
+        push_remote = remote_result.stdout.decode(errors="replace").strip() or "origin"
+        push = _git_text(["push", "--force-with-lease", push_remote, f"HEAD:{branch}"])
+        if push.returncode != 0:
+            message = (push.stderr or push.stdout).decode(errors="replace").strip()
+            return {"error": message or "safe rebase push failed; remote branch changed"}
+        return {"rebased": True, "pr": pr_num, "branch": branch, "remote": push_remote, "resolved": resolved}
+    except Exception as exc:
+        return {"error": gh_error(exc)}
+
+
 def merge_pr(pr_num: int, strategy: str = "squash"):
     if not (1 <= pr_num <= 9999):
         return {"error": "bad pr number"}
@@ -681,7 +799,22 @@ def merge_pr(pr_num: int, strategy: str = "squash"):
             capture_output=True, text=True, timeout=60,
         )
         if result.returncode != 0:
-            return {"error": (result.stderr or result.stdout or "merge failed").strip()}
+            message = (result.stderr or result.stdout or "merge failed").strip()
+            if strategy in ("squash", "merge") and re.search(r"conflict|cannot automatically merge|not mergeable", message, re.I):
+                repair = rebase_pr(pr_num)
+                if repair.get("rebased"):
+                    result = subprocess.run(
+                        ["gh", "pr", "merge", str(pr_num), f"--{strategy}", "--delete-branch"],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    if result.returncode == 0:
+                        message = result.stdout.strip()
+                    else:
+                        message = (result.stderr or result.stdout or "merge failed after rebase").strip()
+                else:
+                    return {**repair, "error": repair.get("error") or message}
+            if result.returncode != 0:
+                return {"error": message}
     except Exception as e:
         return {"error": f"merge failed: {e}"}
     # Pull the merged main into local so the repo is up-to-date.

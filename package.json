@@ -20,6 +20,7 @@
     "github.py",
     "web/dist/**",
     "orchestrate.sh",
+    "scripts/rebase_pr.py",
     "SELF_HOSTING.md",
     "prompts",
     "README.md"

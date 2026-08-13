@@ -32,12 +32,10 @@ so your local `main` stays up-to-date with the remote.
 If `gh pr merge` fails with conflicts:
 
 1. `git fetch origin main`
-2. `gh pr checkout $PR_NUMBER` (puts you on the PR's branch locally)
-3. `git rebase origin/main`
-4. For each conflicted file, **show the user the conflict markers and ask before resolving** unless the resolution is mechanical (e.g. import-only conflict, formatting only). Never resolve a logic conflict silently — ask.
-5. After all conflicts resolved: `git add` the files, `git rebase --continue`.
-6. `git push --force-with-lease origin HEAD` — **always with-lease, never plain --force**. If with-lease fails, the upstream changed; stop and tell the user.
-7. Retry `gh pr merge $PR_NUMBER --squash --delete-branch`.
+2. Run `python3 scripts/rebase_pr.py $PR_NUMBER --repo $REPO_ROOT`. It checks out the single PR head branch and rebases it onto `origin/main`.
+3. The helper auto-resolves only equal-content/whitespace-only conflicts or a three-way conflict where one side is unchanged from the merge base. It pushes with `--force-with-lease`, never plain `--force`.
+4. If the helper reports `non-mechanical conflict at FILE:LINE — manually resolve before retrying.`, stop and show that exact location to the user. Do not guess at application logic.
+5. If it succeeds, retry `gh pr merge $PR_NUMBER --squash --delete-branch`.
 
 ## Hard rules
 
