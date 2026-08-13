@@ -17,6 +17,7 @@ import {
   fetchProjects,
   addProject,
   activateProject,
+  addIssueLabel,
 } from './api';
 import type { GitHubNotification, Issue, Milestone, Project, PullRequest, PtySession, Worktree } from './types';
 import type { IssueFilter, LaunchResult, Pane, Selection } from './types/dashboard';
@@ -367,6 +368,12 @@ export default function App() {
   async function handleEditIssue(issue: Issue) {
     await run(`update #${issue.number}`, async () => {
       await updateIssue(issue.number, issue.title, issueBody);
+    });
+  }
+
+  async function handleAddIssueLabel(issue: Issue, label: string) {
+    await run(`label #${issue.number} ${label}`, async () => {
+      await addIssueLabel(issue.number, label);
     });
   }
 
@@ -753,6 +760,7 @@ export default function App() {
           onClaimIssue={(issue) => void handleClaim(issue)}
           onReviewIssue={(issue) => void handleReviewIssue(issue)}
           onIssueTerminal={(issue) => void launchIssueShell(issue)}
+          onAddIssueLabel={(issue, label) => void handleAddIssueLabel(issue, label)}
           onSelectMilestoneIssue={(milestone) => void handleOpenMilestoneIssues(milestone)}
           onReviewPr={(pr) => void handleReviewPr(pr)}
           onMergePr={(pr) => void handleMergePr(pr)}

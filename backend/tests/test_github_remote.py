@@ -92,6 +92,27 @@ class IssueLabelSuggestionsTests(unittest.TestCase):
         self.assertLessEqual(len(labels), 3)
 
 
+class AddIssueLabelTests(unittest.TestCase):
+    def test_rejects_unknown_label(self):
+        result = gr_mod.add_issue_label(42, "not-a-suggestion")
+        self.assertEqual(result["error"], "label is not an allowed suggestion")
+
+    @patch.object(gr_mod, "invalidate_issue_meta")
+    @patch.object(gr_mod, "invalidate_caches")
+    @patch.object(gr_mod, "github_repo_slug", return_value="owner/repo")
+    @patch.object(gr_mod, "run_gh", return_value="")
+    def test_adds_allowed_label(self, run_gh, _slug, invalidate_caches, invalidate_issue_meta):
+        result = gr_mod.add_issue_label(42, "agent-friendly")
+        self.assertEqual(result, {"added": True, "issue": 42, "label": "agent-friendly"})
+        run_gh.assert_called_once_with(
+            ["issue", "edit", "42", "--repo", "owner/repo", "--add-label", "agent-friendly"],
+            timeout=20,
+            retries=2,
+        )
+        invalidate_caches.assert_called_once_with()
+        invalidate_issue_meta.assert_called_once_with(42)
+
+
 class NormalizeMilestoneTests(unittest.TestCase):
     def test_none_input(self):
         self.assertIsNone(gr_mod._normalize_milestone(None))

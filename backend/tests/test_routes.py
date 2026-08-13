@@ -155,6 +155,17 @@ class DispatchPostTests(unittest.TestCase):
         dispatch_post(h, u, {"sid": "abc123", "data": 12345}, self._send_json_fn)
         self.assertEqual(h._json_data.get("error"), "data must be string")
 
+    def test_issue_label_requires_int(self):
+        from backend.routes import dispatch_post
+        from urllib.parse import urlparse
+        u = urlparse("/api/issue/label")
+        h = MagicMock()
+        h.send_response = MagicMock()
+        h.send_header = MagicMock()
+        h.end_headers = MagicMock()
+        dispatch_post(h, u, {"issue": "abc", "label": "agent-friendly"}, self._send_json_fn)
+        self.assertEqual(h._json_data.get("error"), "issue must be int")
+
     def test_state_cleanup_bad_stale_days(self):
         from backend.routes import dispatch_post
         from urllib.parse import urlparse

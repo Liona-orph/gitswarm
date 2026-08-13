@@ -145,6 +145,13 @@ export function updateIssue(issue: number, title?: string, body?: string) {
   return requestJson('/api/issue/update', { method: 'POST', json: { issue, title, body } });
 }
 
+export function addIssueLabel(issue: number, label: string) {
+  return requestJson<{ added: boolean; issue: number; label: string }>('/api/issue/label', {
+    method: 'POST',
+    json: { issue, label },
+  });
+}
+
 export function createIssue(title: string, body = '') {
   return requestJson('/api/issue/create', { method: 'POST', json: { title, body } });
 }

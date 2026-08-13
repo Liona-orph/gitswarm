@@ -231,6 +231,8 @@ def dispatch_post(handler, u, payload, send_json_fn):
     # Issue CRUD — delegate to github
     if path in ("/api/issue/update", "/api/issue/delete", "/api/issue/create"):
         return _handle_issue(handler, path, payload, send_json_fn)
+    if path == "/api/issue/label":
+        return _handle_issue_label(handler, payload, send_json_fn)
     if path == "/api/milestone/close":
         return _handle_milestone_close(handler, payload, send_json_fn)
     if path == "/api/projects/add":
@@ -438,6 +440,17 @@ def _handle_issue(handler, path, payload, send_json_fn):
         status = 200 if not result.get("error") else 400
         return send_json_fn(handler, result, status)
     return send_json_fn(handler, {"error": "unhandled"}, 404)
+
+
+def _handle_issue_label(handler, payload, send_json_fn):
+    from backend.github_remote import add_issue_label
+    try:
+        issue = int(payload.get("issue"))
+    except (TypeError, ValueError):
+        return send_json_fn(handler, {"error": "issue must be int"}, 400)
+    result = add_issue_label(issue, payload.get("label"))
+    status = 200 if result.get("added") else 400
+    return send_json_fn(handler, result, status)
 
 
 def _handle_pty_new(handler, payload, send_json_fn):

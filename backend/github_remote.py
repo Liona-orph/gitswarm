@@ -27,6 +27,12 @@ _PR_DIFF_CACHE = {}      # {num: {"ts": float, "data": str}}
 _PR_DIFF_TTL = 120
 _PR_CI_CACHE = {}        # {num: {"ts": float, "data": dict}}
 _PR_CI_TTL = 60
+SUGGESTED_LABELS = frozenset({
+    "needs-validation",
+    "agent-friendly",
+    "claim-next",
+    "good first issue",
+})
 
 _SLUG_CACHE = {"ts": 0, "value": ""}
 _SLUG_TTL = 300
@@ -524,6 +530,30 @@ def update_issue(issue_num: int, title=None, body=None, state=None):
         raw = run_gh(args, timeout=20, retries=2)
         invalidate_caches()
         return json.loads(raw)
+    except Exception as e:
+        return {"error": gh_error(e)}
+
+
+def add_issue_label(issue_num: int, label: str):
+    """Apply one of the locally derived suggestion labels to an issue."""
+    try:
+        number = int(issue_num)
+    except (TypeError, ValueError):
+        return {"error": "bad issue number"}
+    if not (1 <= number <= 9999):
+        return {"error": "bad issue number"}
+    label = str(label or "").strip()
+    if label not in SUGGESTED_LABELS:
+        return {"error": "label is not an allowed suggestion"}
+    slug = github_repo_slug()
+    try:
+        run_gh([
+            "issue", "edit", str(number), "--repo", slug,
+            "--add-label", label,
+        ], timeout=20, retries=2)
+        invalidate_caches()
+        invalidate_issue_meta(number)
+        return {"added": True, "issue": number, "label": label}
     except Exception as e:
         return {"error": gh_error(e)}
 

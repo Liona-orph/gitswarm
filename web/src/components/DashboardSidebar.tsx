@@ -49,6 +49,7 @@ interface DashboardSidebarProps {
   onClaimIssue: (issue: Issue) => void;
   onReviewIssue: (issue: Issue) => void;
   onIssueTerminal: (issue: Issue) => void;
+  onAddIssueLabel: (issue: Issue, label: string) => void;
   onSelectMilestoneIssue: (milestone: Milestone) => void;
   onReviewPr: (pr: PullRequest) => void;
   onMergePr: (pr: PullRequest) => void;
@@ -91,6 +92,7 @@ export function DashboardSidebar(props: DashboardSidebarProps) {
     onClaimIssue,
     onReviewIssue,
     onIssueTerminal,
+    onAddIssueLabel,
     onSelectMilestoneIssue,
     onReviewPr,
     onMergePr,
@@ -299,6 +301,28 @@ export function DashboardSidebar(props: DashboardSidebarProps) {
                       >
                         Terminal
                       </RowButton>
+                      {entry.item.suggested_labels?.filter((label) => !(entry.item.labels || []).includes(label)).length ? (
+                        <div className="flex basis-full flex-wrap items-center gap-1 pt-1" aria-label="Suggested labels">
+                          <span className="mr-0.5 text-[10px] text-muted-foreground">suggested:</span>
+                          {entry.item.suggested_labels
+                            .filter((label) => !(entry.item.labels || []).includes(label))
+                            .map((label) => (
+                              <button
+                                key={label}
+                                type="button"
+                                className="rounded-full border border-primary/35 bg-primary/5 px-2 py-0.5 text-[10px] text-primary transition-colors hover:border-primary/70 hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-50"
+                                disabled={!!busy}
+                                title={`Add ${label} to issue #${entry.item.number}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  onAddIssueLabel(entry.item, label);
+                                }}
+                              >
+                                + {label}
+                              </button>
+                            ))}
+                        </div>
+                      ) : null}
                     </>
                   ) : null}
                   {entry.kind === 'pr' ? (
