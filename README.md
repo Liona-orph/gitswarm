@@ -43,6 +43,18 @@ gitswarm init --repo /path/to/your/repo
 gitswarm doctor --repo /path/to/your/repo
 ```
 
+Inspect and provision the standard gitswarm labels without opening the GitHub
+web UI:
+
+```bash
+gitswarm labels --repo /path/to/your/repo
+gitswarm labels --repo /path/to/your/repo --sync
+```
+
+The command is idempotent and only manages `claim-next`, `in-progress`,
+`needs-validation`, `agent-friendly`, and `keystone`. Existing labels are
+never renamed or deleted.
+
 For dogfooding `gitswarm` on its own repo, read [SELF_HOSTING.md](./SELF_HOSTING.md).
 
 ## Local layout

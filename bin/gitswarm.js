@@ -7,6 +7,13 @@ import { basename, dirname, join, resolve } from 'node:path';
 const here = dirname(fileURLToPath(import.meta.url));
 const dashboardScript = join(here, '..', 'dashboard.py');
 const GH_BIN = process.env.GITSWARM_GH_BIN || process.env.GH_BIN || 'gh';
+const STANDARD_LABELS = [
+  { name: 'claim-next', color: '3fb950', description: 'Open for an agent to pick up' },
+  { name: 'in-progress', color: 'd29922', description: 'An agent is actively working on this issue' },
+  { name: 'needs-validation', color: 'd29922', description: 'Needs maintainer validation before merge' },
+  { name: 'agent-friendly', color: '1f6feb', description: 'Self-contained scope that fits the agent contract' },
+  { name: 'keystone', color: '8250df', description: 'High-leverage foundation work' },
+];
 
 const argv = process.argv.slice(2);
 const parsed = parseArgs(argv);
@@ -28,6 +35,11 @@ if (parsed.command === 'init') {
 
 if (parsed.command === 'doctor') {
   const code = doctorRepo(parsed.repo);
+  process.exit(code);
+}
+
+if (parsed.command === 'labels') {
+  const code = manageLabels(parsed.repo, parsed.forwarded);
   process.exit(code);
 }
 
@@ -79,7 +91,7 @@ function parseArgs(args) {
   const forwarded = command === 'dashboard' ? filtered : filtered.slice(1);
   let repoArg = repo;
 
-  if (!repoFromFlag && (command === 'init' || command === 'doctor') && forwarded[0] && !forwarded[0].startsWith('-')) {
+  if (!repoFromFlag && (command === 'init' || command === 'doctor' || command === 'labels') && forwarded[0] && !forwarded[0].startsWith('-')) {
     repoArg = forwarded.shift();
   }
 
@@ -87,7 +99,7 @@ function parseArgs(args) {
 }
 
 function isCommand(arg) {
-  return ['dashboard', 'init', 'doctor', 'launch', 'prompt', 'help', '--help', '-h'].includes(arg);
+  return ['dashboard', 'init', 'doctor', 'labels', 'launch', 'prompt', 'help', '--help', '-h'].includes(arg);
 }
 
 function printHelp() {
@@ -97,12 +109,14 @@ Usage:
   gitswarm [--repo PATH] [dashboard [PORT]]
   gitswarm init [--repo PATH]
   gitswarm doctor [--repo PATH]
+  gitswarm labels [--sync] [--repo PATH]
   gitswarm launch [options] "prompt text"
 
 Commands:
   dashboard   launch the localhost dashboard (default)
   init        write .gitswarm/config.json and local scaffolding
   doctor      check git + gh + repo connectivity
+  labels      inspect or sync gitswarm's standard GitHub labels
   launch      launch a fresh agent PTY with a prompt and leave it running
   prompt      alias for launch
 
@@ -264,6 +278,82 @@ function doctorRepo(repoRoot) {
   }
 
   return ok ? 0 : 1;
+}
+
+function ghJson(repoRoot, args) {
+  const result = spawnSync(GH_BIN, args, { cwd: repoRoot, encoding: 'utf8' });
+  if (result.status !== 0) {
+    const message = (result.stderr || result.stdout || '').trim() || `${GH_BIN} ${args.join(' ')} failed`;
+    throw new Error(message);
+  }
+  try {
+    return JSON.parse(result.stdout || 'null');
+  } catch {
+    throw new Error(`could not parse ${GH_BIN} ${args.join(' ')} response`);
+  }
+}
+
+function ghRun(repoRoot, args) {
+  const result = spawnSync(GH_BIN, args, { cwd: repoRoot, encoding: 'utf8' });
+  if (result.status !== 0) {
+    const message = (result.stderr || result.stdout || '').trim() || `${GH_BIN} ${args.join(' ')} failed`;
+    throw new Error(message);
+  }
+  return result;
+}
+
+function manageLabels(repoRoot, args) {
+  const sync = args.includes('--sync');
+  let top;
+  try {
+    top = resolveRepoRoot(repoRoot);
+  } catch (err) {
+    console.error(`gitswarm labels: ${err.message}`);
+    return 1;
+  }
+
+  let rows;
+  try {
+    rows = ghJson(top, ['label', 'list', '--limit', '100', '--json', 'name,color,description']);
+  } catch (err) {
+    console.error(`gitswarm labels: ${err.message}`);
+    return 1;
+  }
+  const existing = new Map(
+    (Array.isArray(rows) ? rows : [])
+      .filter((row) => row && row.name)
+      .map((row) => [row.name, row]),
+  );
+  const missing = [];
+  for (const label of STANDARD_LABELS) {
+    const found = existing.get(label.name);
+    if (found) {
+      const color = found.color ? `#${String(found.color).replace(/^#/, '')}` : 'unknown color';
+      console.log(`label: ${label.name.padEnd(18)} ✓ exists (color: ${color})`);
+    } else {
+      missing.push(label);
+      console.log(`label: ${label.name.padEnd(18)} MISSING — run \`gitswarm labels --sync\` to create`);
+    }
+  }
+  if (!sync) return 0;
+
+  let created = 0;
+  for (const label of missing) {
+    try {
+      ghRun(top, [
+        'label', 'create', label.name,
+        '--color', label.color,
+        '--description', label.description,
+      ]);
+      created += 1;
+      console.log(`creating ${label.name}… created`);
+    } catch (err) {
+      console.error(`creating ${label.name}… failed: ${err.message}`);
+      return 1;
+    }
+  }
+  console.log(`done. ${created} label${created === 1 ? '' : 's'} added, ${STANDARD_LABELS.length - missing.length} already existed.`);
+  return 0;
 }
 
 function resolveRepoRoot(repoPath) {
