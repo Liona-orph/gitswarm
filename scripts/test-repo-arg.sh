@@ -3,6 +3,7 @@ set -euo pipefail
 
 tmpdir="$(mktemp -d)"
 out="$tmpdir/out.txt"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cleanup() {
   rm -rf "$tmpdir"
 }
@@ -10,7 +11,8 @@ trap cleanup EXIT
 
 git init -q "$tmpdir"
 
-python3 - "$tmpdir" "$out" <<'PY'
+GITSWARM_ROOT="$root" python3 - "$tmpdir" "$out" <<'PY'
+import os
 import subprocess
 import sys
 import time
@@ -18,7 +20,7 @@ from pathlib import Path
 
 repo = sys.argv[1]
 out = Path(sys.argv[2])
-root = Path('/Users/vukrosic/my-life/gitswarm')
+root = Path(os.environ["GITSWARM_ROOT"])
 
 with out.open('w') as fh:
     proc = subprocess.Popen(

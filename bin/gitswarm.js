@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -181,86 +181,121 @@ function initRepo(repoRoot) {
 
 function doctorRepo(repoRoot) {
   let ok = true;
-  const top = resolveRepoRoot(repoRoot);
-  const config = loadConfig(top);
-  const configNote = config ? `present (${configPath(top)})` : 'missing';
-  console.log(`repo: ${top}`);
-  console.log(`config: ${configNote}`);
-  if (!config) {
-    console.log('warning: run `gitswarm init` to create repo defaults');
-  }
-
-  const auth = spawnSync(GH_BIN, ['auth', 'status'], {
-    cwd: top,
-    encoding: 'utf8',
-  });
-  if (auth.status === 0) {
-    console.log('gh auth: ok');
-  } else {
-    ok = false;
-    console.log(`gh auth: failed (${(auth.stderr || auth.stdout || '').trim() || 'unknown error'})`);
-  }
-
-  const repoView = spawnSync(GH_BIN, ['repo', 'view', '--json', 'nameWithOwner,url,defaultBranchRef'], {
-    cwd: top,
-    encoding: 'utf8',
-  });
-  if (repoView.status === 0) {
-    try {
-      const parsed = JSON.parse(repoView.stdout || '{}');
-      console.log(`gh repo: ${parsed.nameWithOwner || 'unknown'}${parsed.defaultBranchRef?.name ? ` · default ${parsed.defaultBranchRef.name}` : ''}`);
-    } catch {
-      ok = false;
-      console.log('gh repo: failed to parse response');
-    }
-  } else {
-    ok = false;
-    console.log(`gh repo: failed (${(repoView.stderr || repoView.stdout || '').trim() || 'unknown error'})`);
-  }
-
-  const issues = spawnSync(GH_BIN, ['issue', 'list', '--state', 'open', '--limit', '1', '--json', 'number'], {
-    cwd: top,
-    encoding: 'utf8',
-  });
-  if (issues.status === 0) {
-    try {
-      const parsed = JSON.parse(issues.stdout || '[]');
-      console.log(`gh issues: ok (${parsed.length} sample row${parsed.length === 1 ? '' : 's'})`);
-    } catch {
-      ok = false;
-      console.log('gh issues: failed to parse response');
-    }
-  } else {
-    ok = false;
-    console.log(`gh issues: failed (${(issues.stderr || issues.stdout || '').trim() || 'unknown error'})`);
-  }
-
-  const prs = spawnSync(GH_BIN, ['pr', 'list', '--limit', '1', '--json', 'number'], {
-    cwd: top,
-    encoding: 'utf8',
-  });
-  if (prs.status === 0) {
-    try {
-      const parsed = JSON.parse(prs.stdout || '[]');
-      console.log(`gh prs: ok (${parsed.length} sample row${parsed.length === 1 ? '' : 's'})`);
-    } catch {
-      ok = false;
-      console.log('gh prs: failed to parse response');
-    }
-  } else {
-    ok = false;
-    console.log(`gh prs: failed (${(prs.stderr || prs.stdout || '').trim() || 'unknown error'})`);
-  }
-
-  const stateDir = join(top, '.gitswarm', 'state');
-  const worktreeDir = join(top, '.agent-worktrees');
+  let top;
   try {
-    mkdirSync(stateDir, { recursive: true });
-    mkdirSync(worktreeDir, { recursive: true });
-    console.log('local dirs: ok');
+    top = resolveRepoRoot(repoRoot);
   } catch (err) {
-    ok = false;
-    console.log(`local dirs: failed (${err.message})`);
+    console.error(`FAIL repo: ${(err?.message || err).toString()}`);
+    return 1;
+  }
+
+  const critical = (name, passed, detail, fix) => {
+    const suffix = detail ? ` (${detail})` : '';
+    if (passed) console.log(`✓ ${name.padEnd(18)} ok${suffix}`);
+    else {
+      ok = false;
+      console.log(`FAIL ${name.padEnd(14)} ${detail || 'failed'} — ${fix}`);
+    }
+  };
+  const informational = (name, passed, detail, fix) => {
+    const suffix = detail ? ` (${detail})` : '';
+    if (passed) console.log(`✓ ${name.padEnd(18)} ok${suffix}`);
+    else console.log(`WARN ${name.padEnd(13)} MISSING — ${fix}`);
+  };
+  const runCheck = (args) => spawnSync(GH_BIN, args, { cwd: top, encoding: 'utf8' });
+  const outputError = (result) => (result.stderr || result.stdout || '').trim() || 'unknown error';
+  const parseJsonCheck = (name, args, fallback, fix) => {
+    const result = runCheck(args);
+    if (result.status !== 0) {
+      critical(name, false, outputError(result), fix);
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(result.stdout || fallback);
+      critical(name, true, 'response valid', '');
+      return parsed;
+    } catch {
+      critical(name, false, 'invalid JSON response', fix);
+      return null;
+    }
+  };
+
+  console.log(`repo: ${top}`);
+  const config = loadConfig(top);
+  informational(
+    'config',
+    !!config,
+    config ? `present (${configPath(top)})` : '',
+    'run `gitswarm init` to create repo defaults',
+  );
+
+  const remote = runGit(top, ['remote', 'get-url', 'origin'], true);
+  critical(
+    'git remote',
+    remote.status === 0 && !!remote.stdout.trim(),
+    remote.status === 0 ? remote.stdout.trim() : outputError(remote),
+    'add a GitHub `origin` remote',
+  );
+
+  const auth = runCheck(['auth', 'status']);
+  critical('gh auth', auth.status === 0, auth.status === 0 ? 'token valid' : outputError(auth), 'run `gh auth login`');
+
+  const repoView = parseJsonCheck(
+    'gh repo',
+    ['repo', 'view', '--json', 'nameWithOwner,url,defaultBranchRef'],
+    '{}',
+    'check the GitHub remote and repository permissions',
+  );
+  if (repoView) {
+    const branch = repoView.defaultBranchRef?.name ? ` · default ${repoView.defaultBranchRef.name}` : '';
+    console.log(`  ${' '.repeat(18)}${repoView.nameWithOwner || 'unknown'}${branch}`);
+  }
+
+  const issues = parseJsonCheck(
+    'gh issues',
+    ['issue', 'list', '--state', 'open', '--limit', '1', '--json', 'number'],
+    '[]',
+    'check issue read access with `gh auth status`',
+  );
+  if (issues) console.log(`  ${' '.repeat(18)}${issues.length} sample row${issues.length === 1 ? '' : 's'}`);
+
+  const prs = parseJsonCheck(
+    'gh prs',
+    ['pr', 'list', '--limit', '1', '--json', 'number'],
+    '[]',
+    'check pull request read access with `gh auth status`',
+  );
+  if (prs) console.log(`  ${' '.repeat(18)}${prs.length} sample row${prs.length === 1 ? '' : 's'}`);
+
+  const labels = parseJsonCheck(
+    'labels',
+    ['label', 'list', '--limit', '100', '--json', 'name'],
+    '[]',
+    'run `gitswarm labels --sync`',
+  );
+  if (labels) console.log(`  ${' '.repeat(18)}${labels.length} labels found`);
+
+  for (const [name, path] of [
+    ['state dir', join(top, '.gitswarm', 'state')],
+    ['worktree dir', join(top, '.agent-worktrees')],
+  ]) {
+    let writable = false;
+    try {
+      accessSync(path, fsConstants.W_OK);
+      writable = true;
+    } catch {
+      writable = false;
+    }
+    critical(name, writable, writable ? path : `${path} is missing or not writable`, `run gitswarm init --repo ${top}`);
+  }
+
+  for (const [name, binary, fix] of [
+    ['codex binary', process.env.CODEX_BIN || 'codex', 'install Codex or set CODEX_BIN'],
+    ['claude binary', process.env.CLAUDE_BIN || 'claude', 'install Claude or set CLAUDE_BIN'],
+  ]) {
+    const command = process.platform === 'win32' ? 'where' : 'which';
+    const result = spawnSync(command, [binary], { encoding: 'utf8' });
+    informational(name, result.status === 0, result.status === 0 ? result.stdout.trim() : '', fix);
   }
 
   return ok ? 0 : 1;

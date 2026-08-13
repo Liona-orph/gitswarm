@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root="/Users/vukrosic/my-life/gitswarm"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmprepo="$(mktemp -d)"
+coldrepo="$(mktemp -d)"
 tmpbin="$(mktemp -d)"
-trap 'rm -rf "$tmprepo" "$tmpbin"' EXIT
+trap 'rm -rf "$tmprepo" "$coldrepo" "$tmpbin"' EXIT
 
 git init -q "$tmprepo"
+git -C "$tmprepo" remote add origin https://github.com/vukrosic/gitswarm.git
+git init -q "$coldrepo"
+git -C "$coldrepo" remote add origin https://github.com/vukrosic/gitswarm.git
 repo_real="$(python3 - "$tmprepo" <<'PY'
 import os, sys
 print(os.path.realpath(sys.argv[1]))
@@ -35,6 +39,11 @@ JSON
 [{"number":2}]
 JSON
     ;;
+  "label list")
+    cat <<'JSON'
+[{"name":"claim-next"},{"name":"agent-friendly"}]
+JSON
+    ;;
   *)
     echo "unexpected gh call: $*" >&2
     exit 1
@@ -42,6 +51,14 @@ JSON
 esac
 EOF
 chmod +x "$tmpbin/gh"
+
+set +e
+GITSWARM_GH_BIN="$tmpbin/gh" node "$root/bin/gitswarm.js" doctor --repo "$coldrepo" >"$coldrepo/doctor.out"
+cold_rc=$?
+set -e
+test "$cold_rc" -eq 1
+test ! -e "$coldrepo/.gitswarm/state"
+test ! -e "$coldrepo/.agent-worktrees"
 
 GITSWARM_GH_BIN="$tmpbin/gh" node "$root/bin/gitswarm.js" init --repo "$tmprepo" >"$tmprepo/init.out"
 test -f "$tmprepo/.gitswarm/config.json"
@@ -58,9 +75,12 @@ assert data["worktree_dir"] == ".agent-worktrees"
 PY
 
 GITSWARM_GH_BIN="$tmpbin/gh" node "$root/bin/gitswarm.js" doctor --repo "$tmprepo" >"$tmprepo/doctor.out"
-grep -F "config: present" "$tmprepo/doctor.out"
-grep -F "gh auth: ok" "$tmprepo/doctor.out"
-grep -F "gh repo: vukrosic/gitswarm" "$tmprepo/doctor.out"
-grep -F "gh issues: ok" "$tmprepo/doctor.out"
-grep -F "gh prs: ok" "$tmprepo/doctor.out"
-grep -F "local dirs: ok" "$tmprepo/doctor.out"
+grep -F "✓ config" "$tmprepo/doctor.out"
+grep -F "✓ gh auth" "$tmprepo/doctor.out"
+grep -F "✓ gh repo" "$tmprepo/doctor.out"
+grep -F "✓ gh issues" "$tmprepo/doctor.out"
+grep -F "✓ gh prs" "$tmprepo/doctor.out"
+grep -F "✓ git remote" "$tmprepo/doctor.out"
+grep -F "✓ labels" "$tmprepo/doctor.out"
+grep -F "✓ state dir" "$tmprepo/doctor.out"
+grep -F "✓ worktree dir" "$tmprepo/doctor.out"
